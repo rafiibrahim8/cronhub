@@ -8,6 +8,9 @@ APP_USERNAME=change-me
 APP_PASSWORD=change-me
 AUTH_SECRET=generate-with-openssl-rand-base64-32
 
+# How long a login lasts, in seconds. Leave unset for 30 days (2592000).
+# SESSION_TTL_SECONDS=86400
+
 # Hostnames a job may target, comma separated. `*.example.com` matches anything
 # beneath example.com but not example.com itself. Leave unset for no restriction.
 # Checked when a job is saved AND again every time it fires.

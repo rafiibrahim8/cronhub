@@ -6,6 +6,8 @@ export interface Env {
   APP_USERNAME?: string
   APP_PASSWORD?: string
   AUTH_SECRET?: string
+  /** Seconds a login lasts; unset means 30 days. See `lib/auth.ts`. */
+  SESSION_TTL_SECONDS?: string
   /** `github.com,*.example.com`; unset means unrestricted. See `lib/hosts.ts`. */
   ALLOWED_HOSTS?: string
 

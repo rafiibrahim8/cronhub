@@ -48,7 +48,7 @@ the prefix the security boundary.
 
 | binding | in the dashboard | usable in a job |
 |---|---|---|
-| `APP_USERNAME`, `APP_PASSWORD`, `AUTH_SECRET`, `ALLOWED_HOSTS` | never | never |
+| `APP_USERNAME`, `APP_PASSWORD`, `AUTH_SECRET`, `SESSION_TTL_SECONDS`, `ALLOWED_HOSTS` | never | never |
 | `CRONHUB_GH_TOKEN`, … | name only | yes |
 
 Write `${CRONHUB_GH_TOKEN}` anywhere in a job's URL, header values or body. The value is substituted
@@ -153,6 +153,7 @@ pnpm run db:init                   # apply schema.sql to the remote database
 wrangler secret put APP_USERNAME   # the dashboard login
 wrangler secret put APP_PASSWORD
 wrangler secret put AUTH_SECRET    # openssl rand -base64 32
+wrangler secret put SESSION_TTL_SECONDS  # optional; login lifetime, default 30 days
 
 wrangler secret put ALLOWED_HOSTS  # optional; see "Where jobs may point"
 wrangler secret put CRONHUB_GH_TOKEN
@@ -160,8 +161,10 @@ wrangler secret put CRONHUB_GH_TOKEN
 pnpm run deploy
 ```
 
-`AUTH_SECRET` signs the session cookie; rotating it signs everyone out. A wrong username and a
-wrong password give the same error, so the form cannot be used to discover the username.
+`AUTH_SECRET` signs the session cookie; rotating it signs everyone out. `SESSION_TTL_SECONDS` sets
+how long a login lasts (default 30 days); a change applies to new logins, not existing sessions. A
+wrong username and a wrong password give the same error, so the form cannot be used to discover the
+username.
 
 **Every login attempt takes one second**, successful or not, so the response time says nothing about
 which half was wrong. Note what that does not do: it is a per-request sleep, not a limiter, so

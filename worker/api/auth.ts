@@ -1,5 +1,14 @@
 import type { Session } from '../../shared/types'
-import { COOKIE, clearedCookie, issueToken, readCookie, safeEqual, sessionCookie, verifyToken } from '../lib/auth'
+import {
+  COOKIE,
+  clearedCookie,
+  issueToken,
+  readCookie,
+  safeEqual,
+  sessionCookie,
+  sessionSeconds,
+  verifyToken,
+} from '../lib/auth'
 import type { Env } from '../lib/env'
 import { fail, json } from '../lib/http'
 
@@ -46,9 +55,10 @@ export async function login(request: Request, env: Env): Promise<Response> {
     return fail(401, 'bad_credentials', 'That username and password do not match.')
   }
 
-  const token = await issueToken(env.AUTH_SECRET as string, username)
+  const ttl = sessionSeconds(env.SESSION_TTL_SECONDS)
+  const token = await issueToken(env.AUTH_SECRET as string, username, ttl)
   await settle
-  return json({ ok: true }, { headers: { 'set-cookie': sessionCookie(token) } })
+  return json({ ok: true }, { headers: { 'set-cookie': sessionCookie(token, ttl) } })
 }
 
 export async function logout(): Promise<Response> {

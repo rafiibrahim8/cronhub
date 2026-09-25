@@ -1,17 +1,30 @@
 import { notJwtWeb } from 'not-jwt/web'
 
-export const COOKIE = 'cronhub_auth'
+export const COOKIE = 'auth'
 
-/** Short, because this panel edits config that references live credentials. */
-const SESSION_SECONDS = 60 * 60 * 24 * 30
+const DEFAULT_SESSION_SECONDS = 60 * 60 * 24 * 30
 
 type Claims = { sub: string; iat: number; exp: number }
 
 const nowSeconds = () => Math.floor(Date.now() / 1000)
 
-export async function issueToken(secret: string, username: string): Promise<string> {
+/**
+ * `SESSION_TTL_SECONDS`; unset means 30 days. A value that is not a positive
+ * integer is logged and ignored rather than breaking login.
+ */
+export function sessionSeconds(raw: unknown): number {
+  if (typeof raw !== 'string' || raw.trim() === '') return DEFAULT_SESSION_SECONDS
+  const seconds = Number(raw.trim())
+  if (!Number.isSafeInteger(seconds) || seconds <= 0) {
+    console.error(`SESSION_TTL_SECONDS is not a positive whole number of seconds. Using ${DEFAULT_SESSION_SECONDS}.`)
+    return DEFAULT_SESSION_SECONDS
+  }
+  return seconds
+}
+
+export async function issueToken(secret: string, username: string, ttlSeconds: number): Promise<string> {
   const signer = await notJwtWeb(secret)
-  const claims: Claims = { sub: username, iat: nowSeconds(), exp: nowSeconds() + SESSION_SECONDS }
+  const claims: Claims = { sub: username, iat: nowSeconds(), exp: nowSeconds() + ttlSeconds }
   return signer.sign(JSON.stringify(claims))
 }
 
@@ -39,7 +52,7 @@ export function readCookie(request: Request, name: string): string | null {
     try {
       return decodeURIComponent(raw)
     } catch {
-      // `cronhub_auth=%` throws. Returned undecoded so verification rejects it
+      // `auth=%` throws. Returned undecoded so verification rejects it
       // as a bad token; throwing took out /api/session, the app's boot call,
       // leaving no way to reach the login form at all.
       return raw
@@ -48,14 +61,14 @@ export function readCookie(request: Request, name: string): string | null {
   return null
 }
 
-export function sessionCookie(token: string): string {
+export function sessionCookie(token: string, ttlSeconds: number): string {
   return [
     `${COOKIE}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
     'Secure',
     'SameSite=Lax',
-    `Max-Age=${SESSION_SECONDS}`,
+    `Max-Age=${ttlSeconds}`,
   ].join('; ')
 }
 
