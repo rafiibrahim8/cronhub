@@ -64,16 +64,18 @@ describe('maxDelayFor', () => {
     const domField = () => ['*', list(1, 28, 1 + random(3))][random(2)]
     const dowField = () => ['*', list(0, 7, 1 + random(2))][random(2)]
 
+    // Built once: making half a million dates per schedule was most of the time.
     const start = Date.UTC(2027, 0, 1)
-    for (let i = 0; i < 40; i += 1) {
+    const year = Array.from({ length: (366 * DAY) / MINUTE }, (_, i) => new Date(start + i * MINUTE))
+    for (let round = 0; round < 40; round += 1) {
       const cron = `${minuteField()} ${hourField()} ${domField()} * ${dowField()}`
       const spec = parseCron(cron)
       let walked = 11
       let last = -Infinity
-      for (let at = start; at < start + 366 * DAY; at += MINUTE) {
-        if (!matches(spec, new Date(at))) continue
-        walked = Math.min(walked, (at - last) / MINUTE)
-        last = at
+      for (let i = 0; i < year.length; i += 1) {
+        if (!matches(spec, year[i])) continue
+        walked = Math.min(walked, i - last)
+        last = i
       }
       expect(smallestGap(spec, 11), cron).toBe(walked)
     }

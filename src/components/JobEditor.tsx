@@ -88,6 +88,29 @@ export default function JobEditor(props: {
     fillSuggestion()
   }
 
+  /** `fromRows` builds an object, which would drop these rows without a word. */
+  const headerProblem = (): string | null => {
+    const seen = new Set<string>()
+    for (const row of rows()) {
+      const header = row.name.trim()
+      if (header === '') {
+        if (row.value.trim() !== '') return 'A header has a value but no name. Name it or remove it.'
+        continue
+      }
+      if (seen.has(header.toLowerCase())) return `The ${header} header is listed twice. Keep one.`
+      seen.add(header.toLowerCase())
+    }
+    return null
+  }
+
+  const [tip, setTip] = createSignal<'above' | 'below' | null>(null)
+  const openTip = (event: { currentTarget: HTMLElement }) => {
+    // The scrolling body clips it, so open towards whichever side has room.
+    const top = event.currentTarget.getBoundingClientRect().top
+    const edge = event.currentTarget.closest('.editor-body')?.getBoundingClientRect().top ?? 0
+    setTip(top - edge > 110 ? 'above' : 'below')
+  }
+
   const bodyAllowed = () => !BODYLESS_METHODS.includes(method())
 
   const draft = (): JobInput => ({
@@ -122,7 +145,10 @@ export default function JobEditor(props: {
           })
           fillSuggestion()
         })
-        .catch(() => undefined)
+        .catch(() => {
+          // Nothing on screen may describe a schedule other than the typed one.
+          if (asked === latest) setCronInfo(null)
+        })
     }, 250)
   }
   onMount(check)
@@ -157,6 +183,11 @@ export default function JobEditor(props: {
   const save = async (event: SubmitEvent) => {
     event.preventDefault()
     if (busy()) return
+    const problem = headerProblem()
+    if (problem) {
+      setError(problem)
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -179,7 +210,10 @@ export default function JobEditor(props: {
   }
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') props.onClose()
+    if (event.key !== 'Escape') return
+    // Escape dismisses the innermost thing, not the unsaved edits behind it.
+    if (tip() !== null && !delayPossible()) setTip(null)
+    else props.onClose()
   }
   onMount(() => document.addEventListener('keydown', onKeyDown))
   onCleanup(() => document.removeEventListener('keydown', onKeyDown))
@@ -253,7 +287,13 @@ export default function JobEditor(props: {
             </label>
 
             <div class="field">
-              <span class="delay-toggle">
+              <span
+                class="delay-toggle"
+                onPointerEnter={openTip}
+                onPointerLeave={() => setTip(null)}
+                onFocusIn={openTip}
+                onFocusOut={() => setTip(null)}
+              >
                 <label class="check" data-off={!delayPossible()}>
                   <input
                     type="checkbox"
@@ -269,7 +309,7 @@ export default function JobEditor(props: {
                   <button type="button" class="why" aria-describedby="delay-why" aria-label="Why is this off?">
                     ?
                   </button>
-                  <span class="tip" id="delay-why" role="tooltip">
+                  <span class="tip" id="delay-why" role="tooltip" data-side={tip() ?? 'closed'}>
                     Runs on this schedule are 1 minute apart, which leaves no room for a delay. It needs at
                     least 2 minutes between runs.
                   </span>
@@ -302,7 +342,9 @@ export default function JobEditor(props: {
                   }
                 >
                   <span class="field-hint">
-                    Each run waits 0–{Number(maxDelay())} min, picked at random.
+                    <Show when={maxDelay() !== ''}>
+                      <span>Each run waits 0–{Number(maxDelay())} min, picked at random.</span>
+                    </Show>
                     <Show when={knownLimit()}>{(limit) => <span>At most {limit()} for this schedule.</span>}</Show>
                   </span>
                 </Show>
@@ -315,7 +357,10 @@ export default function JobEditor(props: {
                 <select
                   class="input select mono"
                   value={method()}
-                  onChange={(event) => setMethod(event.currentTarget.value as HttpMethod)}
+                  onChange={(event) => {
+                    setMethod(event.currentTarget.value as HttpMethod)
+                    check()
+                  }}
                 >
                   <For each={HTTP_METHODS}>{(option) => <option value={option}>{option}</option>}</For>
                 </select>
@@ -371,7 +416,10 @@ export default function JobEditor(props: {
                       <button
                         type="button"
                         class="button button-quiet"
-                        onClick={() => setRows(rows().filter((_, i) => i !== index()))}
+                        onClick={() => {
+                          setRows(rows().filter((_, i) => i !== index()))
+                          check()
+                        }}
                         aria-label={`Remove the ${row.name || 'empty'} header`}
                       >
                         ✕

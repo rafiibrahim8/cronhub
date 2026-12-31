@@ -223,8 +223,8 @@ export default function Help(props: { config: Config | undefined }) {
         <h2 class="man-h">Limits</h2>
         <p>
           Up to {props.config?.max_per_tick ?? 40} jobs can fire in the same minute. Any beyond that
-          are not dropped silently — each one gets a run record saying it was skipped and why, so
-          stagger the schedules if you see it.
+          are not dropped silently — each one gets a run record saying it was skipped and why, up to
+          96 records a minute, so stagger the schedules if you see it.
         </p>
         <p>
           Run history is kept for {props.config?.retention_days ?? 14} days and pruned hourly, except
@@ -239,7 +239,7 @@ export default function Help(props: { config: Config | undefined }) {
           <dt>One job is overdue, the rest are fine</dt>
           <dd>
             Open it. If there are no runs at all, check it is not paused and that its schedule really
-            matches when you think — the editor's preview lists the next five fire times.
+            matches when you think — the editor's preview lists the next five scheduled times, before any random delay.
           </dd>
           <dt>Everything is overdue</dt>
           <dd>

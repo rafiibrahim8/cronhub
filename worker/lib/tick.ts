@@ -8,8 +8,7 @@ import type { Env } from './env'
 
 /**
  * The free plan allows 50 subrequests per invocation and D1 calls draw on the
- * same budget. 40 keeps it inside even if every statement in a batch counts:
- * 1 read + 40 dispatches + 8 inserts + 1 prune.
+ * same budget: 1 read + 40 dispatches + 1 batch + 1 prune.
  */
 export const MAX_DISPATCHES = 40
 

@@ -44,7 +44,7 @@ describe('delayMinutes', () => {
 
 describe('firesAt', () => {
   it('follows the schedule exactly when the delay is off', () => {
-    const each = job({ cron: '*/7 9-17 * * *', updated_at: START + HOUR })
+    const each = job({ cron: '*/7 * * * *', updated_at: START + HOUR })
     const spec = parseCron(each.cron)
     for (let at = START; at < START + DAY; at += MINUTE) {
       expect(firesAt(each, spec, at)).toBe(matches(spec, new Date(at)))
@@ -103,6 +103,15 @@ describe('nextFire', () => {
     for (let from = START; from < START + DAY; from += MINUTE + 17_000) {
       expect(nextFire(each, spec, from)).toBe(all.find((at) => at > from))
     }
+  })
+
+  it('skips a run that an edit cancelled', () => {
+    const cron = '0 10 * * *'
+    const spec = parseCron(cron)
+    let slot = START + 10 * HOUR
+    while (delayMinutes(ID, slot, 10) < 3) slot += DAY
+    const next = slot + DAY + delayMinutes(ID, slot + DAY, 10) * MINUTE
+    expect(nextFire(job({ cron, max_delay_minutes: 10, updated_at: slot + 1 }), spec, slot + 1)).toBe(next)
   })
 
   it('is null for a schedule that never fires', () => {

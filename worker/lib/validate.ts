@@ -182,6 +182,11 @@ export function validateJobInput(raw: unknown, env: Env): Validated {
     }
   }
 
+  // Half a surrogate pair cannot be stored as UTF-8 and would become `\ufffd`.
+  for (const [label, text] of [['name', name], ['notes', notes ?? ''], ...templates]) {
+    if (/\p{Surrogate}/u.test(text)) return { ok: false, message: `The ${label} contains a broken character.` }
+  }
+
   // `Boolean("false")` is true, which turned "pause this" into "resume this".
   if (source.enabled !== undefined && typeof source.enabled !== 'boolean') {
     return { ok: false, message: 'Enabled must be true or false.' }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import * as jobs from '../worker/api/jobs'
 import { preview } from '../worker/api/meta'
+import { createJob, getJob, insertRun } from '../worker/lib/db'
 import type { Env } from '../worker/lib/env'
 import { validateJobInput } from '../worker/lib/validate'
 import { input, testDb } from './helpers'
@@ -80,6 +81,9 @@ describe('validating everything else', () => {
     ['a control character in a header', { headers: { a: 'x\u0001' } }, 'control characters'],
     ['notes that are not text', { notes: 5 }, 'Notes must be text'],
     ['long notes', { notes: big(501) }, '500 characters'],
+    ['null enabled', { enabled: null }, 'true or false'],
+    ['half a surrogate pair', { name: 'a\ud800' }, 'broken character'],
+    ['the same in a body', { method: 'POST', body: '\udc00' }, 'broken character'],
     ['enabled sent as text', { enabled: 'false' }, 'true or false'],
     ['a secret that is not set', { url: 'https://x/${CRONHUB_NOPE}' }, 'No secret is set'],
     ['a mistyped secret', { url: 'https://x/${cronhub_token}' }, 'not a secret reference'],
@@ -89,6 +93,10 @@ describe('validating everything else', () => {
 
   it.each([null, [], 'job', 5])('refuses %j in place of a job', (raw) => {
     expect(validateJobInput(raw, {} as Env).ok).toBe(false)
+  })
+
+  it('accepts emoji', () => {
+    expect(check({ name: 'ship \u{1f680}' })).toMatchObject({ ok: true, input: { name: 'ship \u{1f680}' } })
   })
 
   it('accepts a full job unchanged', () => {
@@ -131,11 +139,40 @@ describe('the jobs API', () => {
     expect((await patch({ cron: '*/5 * * * *', max_delay_minutes: 4 })).status).toBe(200)
     expect((await patch({ max_delay_minutes: 5 })).status).toBe(400)
 
-    // A patch that names neither keeps both.
+    // Pausing changes nothing else.
+    const before = await getJob(env.DB, job.id)
     const paused = await patch({ enabled: false })
     expect(await paused.json()).toMatchObject({
       job: { cron: '*/5 * * * *', max_delay_minutes: 4, enabled: false, timeout_ms: 10_000 },
     })
+    expect(await getJob(env.DB, job.id)).toEqual({ ...before, enabled: false, updated_at: expect.any(Number) })
+  })
+
+  it('answers an edit with the last run, not as if it never ran', async () => {
+    const { env } = testDb()
+    const { id } = await createJob(env.DB, input())
+    await insertRun(env.DB, { job_id: id, started_at: 1, duration_ms: 5, status: 200, ok: true, trigger: 'cron', error: null, response_snip: null })
+    expect(await (await jobs.update(request({ notes: 'x' }), env, id)).json()).toMatchObject({ job: { last_run: { status: 200 } } })
+  })
+
+  /** Runs `between` after the handler has read the job and before it writes. */
+  const interleave = (env: Env, body: unknown, id: string, between: () => Promise<unknown>) => {
+    const slow = { json: async () => (await between(), body) } as unknown as Request
+    return jobs.update(slow, env, id)
+  }
+
+  it('does not let a pause undo an edit saved at the same moment', async () => {
+    const { env } = testDb()
+    const { id } = await createJob(env.DB, input())
+    await interleave(env, { enabled: false }, id, () => jobs.update(request({ max_delay_minutes: 3, notes: 'kept' }), env, id))
+    expect(await getJob(env.DB, id)).toMatchObject({ enabled: false, max_delay_minutes: 3, notes: 'kept' })
+  })
+
+  it('does not let an edit undo a pause made at the same moment', async () => {
+    const { env } = testDb()
+    const { id } = await createJob(env.DB, input())
+    await interleave(env, { notes: 'edited' }, id, () => jobs.update(request({ enabled: false }), env, id))
+    expect(await getJob(env.DB, id)).toMatchObject({ enabled: false, notes: 'edited' })
   })
 })
 

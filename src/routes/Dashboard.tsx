@@ -166,7 +166,9 @@ export default function Dashboard(props: { onSignOut: () => void; onExpired: () 
 
   const onSave = async (input: JobInput) => {
     const target = editing()?.job ?? null
-    if (target) await during(() => patchJob(target.id, input))
+    // Without `enabled`: the job may have been paused since the editor opened.
+    const { enabled: _enabled, ...edits } = input
+    if (target) await during(() => patchJob(target.id, edits))
     else await during(() => createJob(input))
     setEditing(null)
     announce(target ? `Saved ${input.name}.` : `Created ${input.name}. It runs at its next scheduled time${input.max_delay_minutes > 0 ? ', plus its random delay' : ''}.`)
@@ -298,7 +300,7 @@ export default function Dashboard(props: { onSignOut: () => void; onExpired: () 
         <Show when={view() === 'failures'}>
           <section class="failures">
             <p class="failures-copy">
-              Every failed dispatch from the last {config.error ? 14 : (config()?.retention_days ?? 14)} days,
+              Failed dispatches, newest 100 at most, from the last {config.error ? 14 : (config()?.retention_days ?? 14)} days,
               and older ones still among a job's most recent runs. A job that stopped firing altogether
               shows as overdue in the job list instead — there is no failed request to record when the
               request was never made.

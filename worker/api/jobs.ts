@@ -1,5 +1,5 @@
 import type { Job, JobInput } from '../../shared/types'
-import { createJob, deleteJob, getJob, getLastRun, insertRun, listJobsWithLastRun, updateJob } from '../lib/db'
+import { createJob, deleteJob, getJob, getLastRun, insertRun, listJobsWithLastRun, setJobEnabled, updateJob } from '../lib/db'
 import { dispatch } from '../lib/dispatch'
 import type { Env } from '../lib/env'
 import { badRequest, json, notFound } from '../lib/http'
@@ -50,14 +50,17 @@ export async function update(request: Request, env: Env, id: string): Promise<Re
   // Pausing skips validation: a job saved under looser rules, or whose secret is
   // gone, must still be stoppable.
   const fields = patch as Record<string, unknown>
-  const pauseOnly = fields.enabled === false && Object.keys(fields).length === 1
-  const checked = pauseOnly
-    ? { ok: true as const, input: { ...current, enabled: false } }
-    : validateJobInput({ ...current, ...fields }, env)
+  const toggleOnly = Object.keys(fields).length === 1 && typeof fields.enabled === 'boolean'
+  const checked =
+    toggleOnly && fields.enabled === false
+      ? { ok: true as const, input: { ...current, enabled: false } }
+      : validateJobInput({ ...current, ...fields }, env)
   if (!checked.ok) return badRequest(checked.message, { missing: checked.missing })
 
   try {
-    const job = await updateJob(env.DB, id, checked.input)
+    const job = toggleOnly
+      ? await setJobEnabled(env.DB, id, checked.input.enabled)
+      : await updateJob(env.DB, id, checked.input, fields.enabled === undefined)
     if (!job) return notFound('No such job.')
     // Not null: passing null reported a healthy job as stale.
     const lastRun = await getLastRun(env.DB, id)
@@ -81,5 +84,6 @@ export async function runNow(env: Env, id: string): Promise<Response> {
 
   const record = await dispatch(job, env, 'manual')
   const run = await insertRun(env.DB, record)
+  if (!run) return notFound('The request was sent, but the job was deleted before it finished.')
   return json({ run })
 }

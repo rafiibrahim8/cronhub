@@ -19,6 +19,7 @@ export function testDb(setup: string[] = ['schema.sql']) {
 
   let calls = 0
   const statement = (query: string, params: Param[] = []) => {
+    if (params.length > 100) throw new Error('D1_ERROR: too many SQL variables')
     const run = () => ({ meta: { changes: Number(sql.prepare(query).run(...params).changes) } })
     return {
       bind: (...next: Param[]) => statement(query, next),

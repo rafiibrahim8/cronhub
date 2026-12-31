@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { withHealth } from '../worker/lib/health'
-import { createJob, getJob, listEnabledJobs, pruneRuns } from '../worker/lib/db'
+import { runNow } from '../worker/api/jobs'
+import { createJob, deleteJob, getJob, listEnabledJobs, listRuns, pruneRuns } from '../worker/lib/db'
 import { tick } from '../worker/lib/tick'
+import type { Env } from '../worker/lib/env'
 import { DAY, HOUR, MINUTE, input, testDb } from './helpers'
 
 const START = Date.UTC(2027, 0, 4)
@@ -63,6 +65,66 @@ describe('tick', () => {
       // One read, plus one batch on the minute it fires.
       expect(takeCalls()).toBe(at === due ? 2 : 1)
     }
+  })
+})
+
+describe('a tick that does not go smoothly', () => {
+  const due = async (env: Env, names: string[]) => {
+    const ids: Record<string, string> = {}
+    for (const name of names) {
+      ids[name] = (await createJob(env.DB, input({ name, cron: '* * * * *', url: `https://${name}.test/` }))).id
+    }
+    return ids
+  }
+
+  it('keeps the other records when a job is deleted while its request is out', async () => {
+    const { env } = testDb()
+    const ids = await due(env, ['a', 'doomed', 'z'])
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.includes('doomed')) await deleteJob(env.DB, ids.doomed)
+      return new Response('ok')
+    })
+    await tick(START, env)
+    expect((await listRuns(env.DB, { limit: 10 })).map((run) => run.job_id).sort()).toEqual([ids.a, ids.z].sort())
+    expect(await getJob(env.DB, ids.a)).toMatchObject({ last_fired_at: START })
+  })
+
+  it('says so when a job run by hand is deleted while it runs', async () => {
+    const { env } = testDb()
+    const { a } = await due(env, ['a'])
+    vi.stubGlobal('fetch', async () => {
+      await deleteJob(env.DB, a)
+      return new Response('ok')
+    })
+    expect((await runNow(env, a)).status).toBe(404)
+  })
+
+  it('sends 40 at most, and records the rest as not dispatched', async () => {
+    const { env } = testDb()
+    await due(env, Array.from({ length: 45 }, (_, i) => `job${i}`))
+    expect(await tick(START, env)).toMatchObject({ fired: 40, skipped: 5 })
+    expect(sent).toHaveLength(40)
+    const runs = await listRuns(env.DB, { limit: 100 })
+    expect(runs).toHaveLength(45)
+    expect(runs.filter((run) => run.error?.startsWith('Not dispatched'))).toHaveLength(5)
+  })
+
+  it('records an unreadable schedule and still sends the others', async () => {
+    const { sql, env } = testDb()
+    const { bad } = await due(env, ['bad', 'good'])
+    sql.prepare('UPDATE jobs SET cron = ? WHERE id = ?').run('nonsense', bad)
+    await tick(START, env)
+    expect(sent).toEqual(['https://good.test/'])
+    expect(await listRuns(env.DB, { jobId: bad, limit: 10 })).toMatchObject([{ ok: false, error: expect.stringContaining('could not be parsed') }])
+  })
+
+  it('prunes on the hour only', async () => {
+    const { sql, env } = testDb()
+    const { a } = await due(env, ['a'])
+    const insert = sql.prepare(`INSERT INTO runs (job_id, started_at, ok, trigger) VALUES (?, ?, 1, 'cron')`)
+    for (let i = 0; i < 25; i += 1) insert.run(a, START - (20 + i) * DAY)
+    expect((await tick(START + MINUTE, env)).pruned).toBe(0)
+    expect((await tick(START + HOUR, env)).pruned).toBeGreaterThan(0)
   })
 })
 

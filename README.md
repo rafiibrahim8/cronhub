@@ -206,9 +206,6 @@ curl "http://127.0.0.1:8788/cdn-cgi/handler/scheduled?cron=*+*+*+*+*"
 Note that path — `/__scheduled` is answered by the asset worker and silently does nothing, because
 `run_worker_first` only routes `/api/*` to the Worker.
 
-The checked-in `.wrangler` local database may already hold a few demo jobs pointing at
-`127.0.0.1:9099`; delete them, or run a listener there.
-
 ## Free plan limits this is built around
 
 | limit | value | how it shows up here |
@@ -221,7 +218,7 @@ The checked-in `.wrangler` local database may already hold a few demo jobs point
 | Cron triggers per account | 5 | this uses one, forever |
 
 **Up to 40 jobs can fire in the same minute.** Beyond that, the surplus jobs get a run record saying
-so rather than being dropped silently — stagger the schedules, or move to the paid plan, which raises
+so rather than being dropped silently (up to 96 records a minute; past that, only the Worker log says so) — stagger the schedules, or move to the paid plan, which raises
 the subrequest ceiling 200-fold.
 
 ## Schedules
@@ -280,7 +277,8 @@ is skipped rather than backfilled.
   already checked. A value of the wrong type is a 400, never converted or dropped: `enabled: "false"`,
   `timeout_ms: "5000"` and a `body` sent as an object rather than a string are all refused, and so is
   `null` for anything but `body` and `notes`. The one exception is `{"enabled": false}` alone, which
-  always works: a job saved under older rules must still be stoppable.
+  always works: a job saved under older rules must still be stoppable. Pausing or resuming writes
+  nothing else, so it cannot undo an edit saved at the same moment.
 - **Run now ignores the schedule and the paused flag**, and is logged as `ran by hand`. It does not
   bypass the host allowlist.
 
