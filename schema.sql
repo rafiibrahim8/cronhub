@@ -11,9 +11,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   timeout_ms  INTEGER NOT NULL DEFAULT 10000,
   enabled     INTEGER NOT NULL DEFAULT 1,
   notes       TEXT,
-  -- Kept here rather than derived from `runs`, which is pruned at 14 days:
-  -- anything sparser would otherwise look overdue forever. Manual runs do not
-  -- touch it, being no evidence that the heartbeat is alive.
+  -- Kept here rather than derived from `runs`, which is pruned. Manual runs do
+  -- not touch it, being no evidence that the heartbeat is alive.
   last_fired_at INTEGER,
   created_at  INTEGER NOT NULL,                   -- epoch ms
   updated_at  INTEGER NOT NULL

@@ -4,7 +4,7 @@ import type { Env } from '../lib/env'
 import { badRequest, json } from '../lib/http'
 import { parseAllowlist } from '../lib/hosts'
 import { listSecretNames, missingRefs, refsInJob, SECRET_PREFIX } from '../lib/secrets'
-import { MAX_DISPATCHES, RUN_RETENTION_DAYS } from '../lib/tick'
+import { MAX_DISPATCHES, RUNS_KEPT_PER_JOB, RUN_RETENTION_DAYS } from '../lib/tick'
 import { MAX_TIMEOUT } from '../lib/validate'
 
 /** Names only; no route in this Worker returns a value. */
@@ -19,6 +19,7 @@ export function config(env: Env): Response {
     allowed_hosts: allowlist.state === 'restricted' ? allowlist.patterns : [],
     allowed_hosts_state: allowlist.state,
     retention_days: RUN_RETENTION_DAYS,
+    runs_kept_per_job: RUNS_KEPT_PER_JOB,
     max_per_tick: MAX_DISPATCHES,
     max_timeout_ms: MAX_TIMEOUT,
     secret_prefix: SECRET_PREFIX,

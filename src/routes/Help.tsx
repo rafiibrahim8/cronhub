@@ -219,9 +219,9 @@ export default function Help(props: { config: Config | undefined }) {
           stagger the schedules if you see it.
         </p>
         <p>
-          Run history is kept for {props.config?.retention_days ?? 14} days and pruned hourly. The
-          overdue check does not depend on that history, so a job that fires less often than the
-          retention window still reports correctly.
+          Run history is kept for {props.config?.retention_days ?? 14} days and pruned hourly, except
+          that each job always keeps its last {props.config?.runs_kept_per_job ?? 20} runs, so a monthly
+          job still has a history. The overdue check does not depend on it.
         </p>
       </section>
 

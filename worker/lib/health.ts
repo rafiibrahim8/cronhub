@@ -17,9 +17,9 @@ export function withHealth(job: Job, lastRun: Run | null, now: number): JobWithH
     nextRun = nextAfter(spec, now)
 
     if (job.enabled) {
-      // Not the newest run row: runs are pruned at 14 days, so anything sparser
-      // would read overdue forever. `updated_at` floors it, so editing a
-      // schedule is not judged against the old one's expectation.
+      // Not the newest run row: that may be a manual run, and old rows are
+      // pruned. `updated_at` floors it, so editing a schedule is not judged
+      // against the old one's expectation.
       const since = Math.max(job.last_fired_at ?? 0, job.updated_at)
       const expected = nextAfter(spec, since)
       stale = expected !== null && expected < now - GRACE_MS

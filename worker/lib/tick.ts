@@ -13,6 +13,8 @@ import type { Env } from './env'
 export const MAX_DISPATCHES = 40
 
 export const RUN_RETENTION_DAYS = 14
+/** Kept at any age, so sparse jobs have a history. As many as the dashboard lists per job. */
+export const RUNS_KEPT_PER_JOB = 20
 const DAY_MS = 24 * 60 * 60 * 1000
 
 
@@ -98,7 +100,7 @@ export async function tick(scheduledTime: number, env: Env): Promise<TickSummary
   // Hourly, so 59 ticks in 60 do not pay the extra subrequest.
   let pruned = 0
   if (at.getUTCMinutes() === 0) {
-    pruned = await pruneRuns(env.DB, minute - RUN_RETENTION_DAYS * DAY_MS)
+    pruned = await pruneRuns(env.DB, minute - RUN_RETENTION_DAYS * DAY_MS, RUNS_KEPT_PER_JOB)
   }
 
   const failed = toWrite.filter((record) => !record.ok).length

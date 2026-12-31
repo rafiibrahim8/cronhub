@@ -36,8 +36,7 @@ did?" and marks the job overdue if that moment has passed. Without it the UI wou
 reassuring green pills from two weeks ago.
 
 The answer to "when did it last fire" is `jobs.last_fired_at`, written by the heartbeat, rather than
-the newest row in `runs`. Run records are pruned after 14 days, so deriving it from them made every
-schedule sparser than a fortnight read as permanently overdue. Manual runs deliberately do not
+the newest row in `runs`, because run records are pruned and may be manual. Manual runs deliberately do not
 update it — a job you fired by hand is no evidence the heartbeat is alive. Editing or enabling a job
 restarts the clock, so a schedule change is not judged against an expectation set by the old one.
 
@@ -247,7 +246,9 @@ is skipped rather than backfilled.
 - **A job's request never carries a body on GET or HEAD**, and saving one is refused.
 - **`user-agent` defaults to `curl/8.13.0`** unless the job sets its own. Some APIs, GitHub's
   included, reject requests that send none.
-- **Run history is kept for 14 days**, pruned on the hour. Staleness does not depend on it.
+- **Run history is kept for 14 days**, pruned on the hour, except that each job always keeps its last
+  20 runs however old they are — otherwise a monthly job would look as if it had never run. Staleness
+  does not depend on it.
 - **Header values are validated at save time** — no line breaks or null bytes, 2 KB max — because a
   value the runtime rejects would otherwise fail once a minute forever. Two header names differing
   only in case are refused rather than silently collapsed into whichever one wins.

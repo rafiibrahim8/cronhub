@@ -69,6 +69,8 @@ export type Config = {
    */
   allowed_hosts_state: 'unrestricted' | 'restricted' | 'invalid'
   retention_days: number
+  /** Each job's newest runs, kept however old they are. */
+  runs_kept_per_job: number
   max_per_tick: number
   max_timeout_ms: number
   secret_prefix: string

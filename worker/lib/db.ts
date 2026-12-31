@@ -311,7 +311,23 @@ export async function listRuns(
   return (results ?? []).map(toRun)
 }
 
-export async function pruneRuns(db: D1Database, olderThanMs: number): Promise<number> {
-  const result = await db.prepare('DELETE FROM runs WHERE started_at < ?').bind(olderThanMs).run()
+/**
+ * Age alone is not enough: a monthly job's only record would be gone for half of
+ * every month and the job would read as never run. So a run must also be older
+ * than its job's `keepPerJob` newest. With fewer than that the subquery is NULL,
+ * the comparison is not true, and the row stays.
+ */
+export async function pruneRuns(db: D1Database, olderThanMs: number, keepPerJob: number): Promise<number> {
+  const result = await db
+    .prepare(
+      `DELETE FROM runs
+        WHERE started_at < ?
+          AND started_at < (SELECT kept.started_at FROM runs AS kept
+                             WHERE kept.job_id = runs.job_id
+                             ORDER BY kept.started_at DESC
+                             LIMIT 1 OFFSET ?)`,
+    )
+    .bind(olderThanMs, keepPerJob - 1)
+    .run()
   return result.meta.changes ?? 0
 }

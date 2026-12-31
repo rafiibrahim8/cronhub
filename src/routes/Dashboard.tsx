@@ -297,9 +297,10 @@ export default function Dashboard(props: { onSignOut: () => void; onExpired: () 
         <Show when={view() === 'failures'}>
           <section class="failures">
             <p class="failures-copy">
-              Every failed dispatch from the last 14 days. A job that stopped firing altogether shows as
-              overdue in the job list instead — there is no failed request to record when the request was
-              never made.
+              Every failed dispatch from the last {config.error ? 14 : (config()?.retention_days ?? 14)} days,
+              and older ones still among a job's most recent runs. A job that stopped firing altogether
+              shows as overdue in the job list instead — there is no failed request to record when the
+              request was never made.
             </p>
             <Show when={!failures.loading || failures()}>
               <RunLog
