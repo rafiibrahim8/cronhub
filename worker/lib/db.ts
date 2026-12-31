@@ -11,6 +11,7 @@ type JobRow = {
   headers: string
   body: string | null
   timeout_ms: number
+  max_delay_minutes: number
   enabled: number
   notes: string | null
   last_fired_at: number | null
@@ -54,6 +55,7 @@ function toJob(row: JobRow): Job {
     headers: parseHeaders(row.headers),
     body: row.body,
     timeout_ms: row.timeout_ms,
+    max_delay_minutes: row.max_delay_minutes,
     enabled: row.enabled === 1,
     notes: row.notes,
     last_fired_at: row.last_fired_at,
@@ -87,7 +89,7 @@ function toRun(row: {
 }
 
 const JOB_COLUMNS =
-  'id, name, cron, url, method, headers, body, timeout_ms, enabled, notes, last_fired_at, created_at, updated_at'
+  'id, name, cron, url, method, headers, body, timeout_ms, max_delay_minutes, enabled, notes, last_fired_at, created_at, updated_at'
 
 /** One query. The latest run comes from a subquery, so no column can drift. */
 export async function listJobsWithLastRun(db: D1Database): Promise<Array<{ job: Job; last_run: Run | null }>> {
@@ -141,8 +143,8 @@ export async function createJob(db: D1Database, input: JobInput): Promise<Job> {
   const id = crypto.randomUUID()
   const row = await db
     .prepare(
-      `INSERT INTO jobs (id, name, cron, url, method, headers, body, timeout_ms, enabled, notes, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO jobs (id, name, cron, url, method, headers, body, timeout_ms, max_delay_minutes, enabled, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        RETURNING ${JOB_COLUMNS}`,
     )
     .bind(
@@ -154,6 +156,7 @@ export async function createJob(db: D1Database, input: JobInput): Promise<Job> {
       JSON.stringify(input.headers),
       input.body,
       input.timeout_ms,
+      input.max_delay_minutes,
       input.enabled ? 1 : 0,
       input.notes,
       now,
@@ -169,7 +172,7 @@ export async function updateJob(db: D1Database, id: string, input: JobInput): Pr
     .prepare(
       `UPDATE jobs
           SET name = ?, cron = ?, url = ?, method = ?, headers = ?, body = ?,
-              timeout_ms = ?, enabled = ?, notes = ?, updated_at = ?
+              timeout_ms = ?, max_delay_minutes = ?, enabled = ?, notes = ?, updated_at = ?
         WHERE id = ?
        RETURNING ${JOB_COLUMNS}`,
     )
@@ -181,6 +184,7 @@ export async function updateJob(db: D1Database, id: string, input: JobInput): Pr
       JSON.stringify(input.headers),
       input.body,
       input.timeout_ms,
+      input.max_delay_minutes,
       input.enabled ? 1 : 0,
       input.notes,
       Date.now(),

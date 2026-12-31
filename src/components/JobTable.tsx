@@ -144,6 +144,9 @@ export default function JobTable(props: {
                     <span class="mono detail-url">
                       {job.method} {job.url}
                     </span>
+                    <Show when={job.max_delay_minutes > 0}>
+                      <span class="muted">random delay up to {job.max_delay_minutes} min</span>
+                    </Show>
                     <Show when={job.next_run !== null}>
                       <span class="muted">
                         next {utc(job.next_run as number)}
@@ -160,7 +163,7 @@ export default function JobTable(props: {
                         now={props.now}
                         empty={
                           job.last_fired_at === null
-                            ? 'No runs recorded yet. Run it now, or wait for the next matching minute.'
+                            ? 'No runs recorded yet. Run it now, or wait for its next scheduled run.'
                             : `Last fired ${utc(job.last_fired_at)}. The record of that run is no longer kept.`
                         }
                       />

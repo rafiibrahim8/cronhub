@@ -1,5 +1,6 @@
 import { For, Show } from 'solid-js'
 import type { Config } from '../../shared/types'
+import { MAX_DELAY_MINUTES } from '../../shared/types'
 import { localZone } from '../lib/format'
 import './help.css'
 
@@ -63,6 +64,13 @@ export default function Help(props: { config: Config | undefined }) {
           (<code class="mono">1,15,30</code>), or names for months and weekdays. Set both a day and a
           weekday and the job fires when <em>either</em> matches, which is standard cron behaviour and
           usually not what people expect.
+        </p>
+        <p>
+          A job can also have a <strong>random delay</strong> of up to {MAX_DELAY_MINUTES} minutes. Each
+          run then starts between 0 and that many minutes after its scheduled time, picked afresh every
+          time. The delay must be shorter than the closest gap between two runs, so a five-minute
+          schedule allows 4 and an every-minute one allows none. Editing or pausing the job cancels a
+          run that is still waiting, and Run now ignores the delay.
         </p>
         <p class="man-aside">
           Six-field expressions are refused rather than rounded: the heartbeat runs once a minute, so

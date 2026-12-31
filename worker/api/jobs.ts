@@ -26,7 +26,7 @@ export async function create(request: Request, env: Env): Promise<Response> {
   }
 }
 
-/** Partial: merged over what is stored, then validated whole. */
+/** Partial: merged over what is stored, then validated whole, except a pause. */
 export async function update(request: Request, env: Env, id: string): Promise<Response> {
   const existing = await getJob(env.DB, id)
   if (!existing) return notFound('No such job.')
@@ -42,11 +42,18 @@ export async function update(request: Request, env: Env, id: string): Promise<Re
     headers: existing.headers,
     body: existing.body,
     timeout_ms: existing.timeout_ms,
+    max_delay_minutes: existing.max_delay_minutes,
     enabled: existing.enabled,
     notes: existing.notes,
   }
 
-  const checked = validateJobInput({ ...current, ...(patch as Record<string, unknown>) }, env)
+  // Pausing skips validation: a job saved under looser rules, or whose secret is
+  // gone, must still be stoppable.
+  const fields = patch as Record<string, unknown>
+  const pauseOnly = fields.enabled === false && Object.keys(fields).length === 1
+  const checked = pauseOnly
+    ? { ok: true as const, input: { ...current, enabled: false } }
+    : validateJobInput({ ...current, ...fields }, env)
   if (!checked.ok) return badRequest(checked.message, { missing: checked.missing })
 
   try {

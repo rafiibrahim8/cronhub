@@ -1,7 +1,8 @@
 import type { Job } from '../../shared/types'
-import { CronError, matches, parseCron } from './cron'
+import { CronError, parseCron } from './cron'
 import type { RunInput } from './db'
 import { MAX_RUNS_PER_TICK, listEnabledJobs, markFiredStatement, pruneRuns, runInsertStatements } from './db'
+import { firesAt } from './delay'
 import { dispatch } from './dispatch'
 import type { Env } from './env'
 
@@ -44,7 +45,7 @@ export async function tick(scheduledTime: number, env: Env): Promise<TickSummary
 
   for (const job of jobs) {
     try {
-      if (matches(parseCron(job.cron), at)) due.push(job)
+      if (firesAt(job, parseCron(job.cron), minute)) due.push(job)
     } catch (cause) {
       // Only a hand-edited row gets here. Logged, not thrown, so one bad
       // schedule cannot stop every other job.

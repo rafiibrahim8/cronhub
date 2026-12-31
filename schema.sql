@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   headers     TEXT NOT NULL DEFAULT '{}',         -- JSON object; values may reference ${CRONHUB_*}
   body        TEXT,                               -- may reference ${CRONHUB_*}
   timeout_ms  INTEGER NOT NULL DEFAULT 10000,
+  max_delay_minutes INTEGER NOT NULL DEFAULT 0,   -- random delay per run, 0 to this; 0 = off
   enabled     INTEGER NOT NULL DEFAULT 1,
   notes       TEXT,
   -- Kept here rather than derived from `runs`, which is pruned. Manual runs do

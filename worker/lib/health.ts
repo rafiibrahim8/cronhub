@@ -1,5 +1,6 @@
 import type { Job, JobWithHealth, Run } from '../../shared/types'
-import { nextAfter, parseCron } from './cron'
+import { parseCron } from './cron'
+import { nextFire } from './delay'
 
 /** Cloudflare's crons arrive a little late, so allow slack before alarming. */
 const GRACE_MS = 3 * 60_000
@@ -14,14 +15,14 @@ export function withHealth(job: Job, lastRun: Run | null, now: number): JobWithH
 
   try {
     const spec = parseCron(job.cron)
-    nextRun = nextAfter(spec, now)
+    nextRun = nextFire(job, spec, now)
 
     if (job.enabled) {
       // Not the newest run row: that may be a manual run, and old rows are
       // pruned. `updated_at` floors it, so editing a schedule is not judged
       // against the old one's expectation.
       const since = Math.max(job.last_fired_at ?? 0, job.updated_at)
-      const expected = nextAfter(spec, since)
+      const expected = nextFire(job, spec, since)
       stale = expected !== null && expected < now - GRACE_MS
     }
   } catch {

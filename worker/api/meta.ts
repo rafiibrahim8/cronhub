@@ -1,5 +1,6 @@
 import type { Config, CronPreview, TemplateCheck } from '../../shared/types'
 import { CronError, nextRuns, parseCron } from '../lib/cron'
+import { maxDelayFor } from '../lib/delay'
 import type { Env } from '../lib/env'
 import { badRequest, json } from '../lib/http'
 import { parseAllowlist } from '../lib/hosts'
@@ -34,15 +35,25 @@ export async function preview(request: Request, env: Env): Promise<Response> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return badRequest('Expected an object.')
   const draft = raw as Record<string, unknown>
 
-  let cron: CronPreview = { valid: false, next: [] }
+  let cron: CronPreview
   if (typeof draft.cron === 'string' && draft.cron.trim() !== '') {
     try {
-      cron = { valid: true, next: nextRuns(parseCron(draft.cron), Date.now(), PREVIEW_COUNT) }
+      const spec = parseCron(draft.cron)
+      cron = {
+        valid: true,
+        next: nextRuns(spec, Date.now(), PREVIEW_COUNT),
+        max_delay_minutes: maxDelayFor(spec),
+      }
     } catch (cause) {
-      cron = { valid: false, message: cause instanceof CronError ? cause.message : String(cause), next: [] }
+      cron = {
+        valid: false,
+        message: cause instanceof CronError ? cause.message : String(cause),
+        next: [],
+        max_delay_minutes: 0,
+      }
     }
   } else {
-    cron = { valid: false, message: 'the schedule is empty', next: [] }
+    cron = { valid: false, message: 'the schedule is empty', next: [], max_delay_minutes: 0 }
   }
 
   const headers: Record<string, string> = {}

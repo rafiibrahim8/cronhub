@@ -8,6 +8,9 @@ export const HTTP_METHODS: readonly HttpMethod[] = ['GET', 'HEAD', 'POST', 'PUT'
 
 export const BODYLESS_METHODS: readonly HttpMethod[] = ['GET', 'HEAD']
 
+/** The heartbeat looks back this far for every delayed job, on a 10ms CPU budget. */
+export const MAX_DELAY_MINUTES = 10
+
 export type Job = {
   id: string
   name: string
@@ -17,6 +20,8 @@ export type Job = {
   headers: Record<string, string>
   body: string | null
   timeout_ms: number
+  /** Each run waits a random 0 to this many minutes. 0 is off. */
+  max_delay_minutes: number
   enabled: boolean
   notes: string | null
   /** Set by the heartbeat only, never by a manual run. */
@@ -34,6 +39,8 @@ export type JobInput = {
   headers: Record<string, string>
   body: string | null
   timeout_ms: number
+  /** Each run waits a random 0 to this many minutes. 0 is off. */
+  max_delay_minutes: number
   enabled: boolean
   notes: string | null
 }
@@ -83,6 +90,8 @@ export type CronPreview = {
   message?: string
   /** Epoch ms, UTC. */
   next: number[]
+  /** The longest random delay this schedule allows; 0 when it is not valid. */
+  max_delay_minutes: number
 }
 
 export type TemplateCheck = {

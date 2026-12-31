@@ -158,7 +158,8 @@ export default function Dashboard(props: { onSignOut: () => void; onExpired: () 
       await during(() => patchJob(job.id, { enabled }))
     } catch (cause) {
       guard(cause)
-      announce(`Could not ${enabled ? 'resume' : 'pause'} ${job.name}.`)
+      const why = cause instanceof ApiFailure ? ` ${cause.message}` : ''
+      announce(`Could not ${enabled ? 'resume' : 'pause'} ${job.name}.${why}`)
     }
     void refetchJobs()
   }
@@ -168,7 +169,7 @@ export default function Dashboard(props: { onSignOut: () => void; onExpired: () 
     if (target) await during(() => patchJob(target.id, input))
     else await during(() => createJob(input))
     setEditing(null)
-    announce(target ? `Saved ${input.name}.` : `Created ${input.name}. It fires on the next matching minute.`)
+    announce(target ? `Saved ${input.name}.` : `Created ${input.name}. It runs at its next scheduled time${input.max_delay_minutes > 0 ? ', plus its random delay' : ''}.`)
     void refetchJobs()
   }
 
