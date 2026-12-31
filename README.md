@@ -36,8 +36,7 @@ did?" and marks the job overdue if that moment has passed. Without it the UI wou
 reassuring green pills from two weeks ago.
 
 The answer to "when did it last fire" is `jobs.last_fired_at`, written by the heartbeat, rather than
-the newest row in `runs`. Run records are pruned after 14 days, so deriving it from them made every
-schedule sparser than a fortnight read as permanently overdue. Manual runs deliberately do not
+the newest row in `runs`, because run records are pruned and may be manual. Manual runs deliberately do not
 update it — a job you fired by hand is no evidence the heartbeat is alive. Editing or enabling a job
 restarts the clock, so a schedule change is not judged against an expectation set by the old one.
 
@@ -182,7 +181,11 @@ the one route a session cookie cannot protect: a cross-site form can send `text/
 
 ```bash
 wrangler d1 execute cronhub --remote --file=./migrations/0001-last-fired-at.sql
+wrangler d1 execute cronhub --remote --file=./migrations/0002-max-delay-minutes.sql
 ```
+
+Run only the ones your database does not have yet, and run them **before** deploying: the Worker reads
+the new columns on every tick.
 
 ## Local development
 
@@ -192,6 +195,8 @@ pnpm run db:init:local
 pnpm run dev                       # UI on 5173, Worker and /api on 8788
 ```
 
+`pnpm test` runs the unit tests in `test/`; `pnpm run typecheck` covers them too.
+
 To fire the heartbeat by hand:
 
 ```bash
@@ -200,9 +205,6 @@ curl "http://127.0.0.1:8788/cdn-cgi/handler/scheduled?cron=*+*+*+*+*"
 
 Note that path — `/__scheduled` is answered by the asset worker and silently does nothing, because
 `run_worker_first` only routes `/api/*` to the Worker.
-
-The checked-in `.wrangler` local database may already hold a few demo jobs pointing at
-`127.0.0.1:9099`; delete them, or run a listener there.
 
 ## Free plan limits this is built around
 
@@ -216,7 +218,7 @@ The checked-in `.wrangler` local database may already hold a few demo jobs point
 | Cron triggers per account | 5 | this uses one, forever |
 
 **Up to 40 jobs can fire in the same minute.** Beyond that, the surplus jobs get a run record saying
-so rather than being dropped silently — stagger the schedules, or move to the paid plan, which raises
+so rather than being dropped silently (up to 96 records a minute; past that, only the Worker log says so) — stagger the schedules, or move to the paid plan, which raises
 the subrequest ceiling 200-fold.
 
 ## Schedules
@@ -237,6 +239,24 @@ rejected: a one-minute heartbeat cannot honour seconds, and failing loudly beats
 Expressions are capped at 200 characters, because the heartbeat re-parses every enabled job against a
 10 ms CPU budget and a 5 KB expression alone costs twice that — one saved row would stop everything.
 
+### Random delay
+
+A job's `max_delay_minutes` (0–10, default 0 = off) starts each run a random 0 to N minutes after its
+scheduled time.
+
+It must be shorter than the closest two runs of the schedule, so runs never merge or swap places:
+`*/5` allows 4, `* * * * *` allows none, and `*/7` allows 3, because minute 56 is followed by minute 0.
+That is checked at save time, including when only the schedule changes. A delay can still carry the
+last run of a range past its end: `55 9-17 * * *` with a delay of 10 may send at 18:05.
+
+Nothing is stored for a waiting run. The delay is a hash of the job id and the scheduled minute, so it
+differs from run to run but is always the same for one run, and each tick looks back over the last N
+minutes for runs that land on it. That lookback is CPU, hence the cap of 10. Two consequences:
+
+- Editing or pausing a job cancels a run still waiting, because runs scheduled before the last edit
+  are ignored.
+- Next run and the overdue flag include the delay, so both are exact.
+
 Timing is best-effort. Cloudflare delivers crons a few seconds late routinely, and a missed minute
 is skipped rather than backfilled.
 
@@ -247,11 +267,18 @@ is skipped rather than backfilled.
 - **A job's request never carries a body on GET or HEAD**, and saving one is refused.
 - **`user-agent` defaults to `curl/8.13.0`** unless the job sets its own. Some APIs, GitHub's
   included, reject requests that send none.
-- **Run history is kept for 14 days**, pruned on the hour. Staleness does not depend on it.
-- **Header values are validated at save time** — no line breaks or null bytes, 2 KB max — because a
+- **Run history is kept for 14 days**, pruned on the hour, except that each job always keeps its last
+  20 runs however old they are — otherwise a monthly job would look as if it had never run. Staleness
+  does not depend on it.
+- **Header values are validated at save time** — no line breaks or control characters, 2 KB max — because a
   value the runtime rejects would otherwise fail once a minute forever. Two header names differing
   only in case are refused rather than silently collapsed into whichever one wins.
-- **`enabled` must be a real boolean.** `"false"` is a 400, not `true`.
+- **Every field is checked on the server when a job is created or edited**, whatever the dashboard
+  already checked. A value of the wrong type is a 400, never converted or dropped: `enabled: "false"`,
+  `timeout_ms: "5000"` and a `body` sent as an object rather than a string are all refused, and so is
+  `null` for anything but `body` and `notes`. The one exception is `{"enabled": false}` alone, which
+  always works: a job saved under older rules must still be stoppable. Pausing or resuming writes
+  nothing else, so it cannot undo an edit saved at the same moment.
 - **Run now ignores the schedule and the paused flag**, and is logged as `ran by hand`. It does not
   bypass the host allowlist.
 
@@ -276,7 +303,7 @@ Session-gated except where noted. Same shape as the dashboard uses.
 | `GET /api/runs?job_id=&failed=1&limit=` | run log |
 | `GET /api/secrets` | `{names}` |
 | `GET /api/config` | allowlist, retention, per-tick cap — what the manual reads so it cannot drift |
-| `POST /api/preview` | next five fire times, and which references are missing |
+| `POST /api/preview` | next five scheduled times (before any random delay), the longest delay allowed, and which references are missing |
 
 ## Layout
 
@@ -285,6 +312,7 @@ worker/
   index.ts          fetch + scheduled
   router.ts         /api routing and the session gate
   lib/cron.ts       5-field parser, matcher, next-fire search
+  lib/delay.ts      random delay, and the next fire including it
   lib/hosts.ts      the outbound host allowlist
   lib/secrets.ts    CRONHUB_ discovery, interpolation, redaction
   lib/dispatch.ts   one job, executed and recorded
@@ -295,6 +323,7 @@ worker/
   api/{auth,jobs,runs,meta}.ts
 src/                Solid dashboard (jobs, failures, and a Help page behind the login)
 shared/types.ts     wire types, used by both
+test/               unit tests; the database ones run on in-memory SQLite
 schema.sql
 migrations/         schema changes for databases created before them
 ```

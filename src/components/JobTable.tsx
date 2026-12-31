@@ -80,7 +80,19 @@ export default function JobTable(props: {
                 </button>
 
                 <span class="cell-last" role="cell">
-                  <Show when={last()} fallback={<span class="muted">not run yet</span>}>
+                  <Show
+                    when={last()}
+                    fallback={
+                      // The record can be gone while the heartbeat's stamp is not.
+                      <Show when={job.last_fired_at} fallback={<span class="muted">not run yet</span>}>
+                        {(at) => (
+                          <span class="muted" title={utc(at())}>
+                            ran {relative(at(), props.now)}
+                          </span>
+                        )}
+                      </Show>
+                    }
+                  >
                     {(run) => (
                       <>
                         <span class="outcome">
@@ -132,6 +144,9 @@ export default function JobTable(props: {
                     <span class="mono detail-url">
                       {job.method} {job.url}
                     </span>
+                    <Show when={job.max_delay_minutes > 0}>
+                      <span class="muted">random delay up to {job.max_delay_minutes} min</span>
+                    </Show>
                     <Show when={job.next_run !== null}>
                       <span class="muted">
                         next {utc(job.next_run as number)}
@@ -146,7 +161,11 @@ export default function JobTable(props: {
                       <RunLog
                         runs={runs()}
                         now={props.now}
-                        empty="No runs recorded yet. Run it now, or wait for the next matching minute."
+                        empty={
+                          job.last_fired_at === null
+                            ? 'No runs recorded yet. Run it now, or wait for its next scheduled run.'
+                            : `Last fired ${utc(job.last_fired_at)}. The record of that run is no longer kept.`
+                        }
                       />
                     )}
                   </Show>

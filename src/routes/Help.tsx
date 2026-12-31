@@ -1,5 +1,6 @@
 import { For, Show } from 'solid-js'
 import type { Config } from '../../shared/types'
+import { MAX_DELAY_MINUTES } from '../../shared/types'
 import { localZone } from '../lib/format'
 import './help.css'
 
@@ -63,6 +64,13 @@ export default function Help(props: { config: Config | undefined }) {
           (<code class="mono">1,15,30</code>), or names for months and weekdays. Set both a day and a
           weekday and the job fires when <em>either</em> matches, which is standard cron behaviour and
           usually not what people expect.
+        </p>
+        <p>
+          A job can also have a <strong>random delay</strong> of up to {MAX_DELAY_MINUTES} minutes. Each
+          run then starts between 0 and that many minutes after its scheduled time, picked afresh every
+          time. The delay must be shorter than the closest gap between two runs, so a five-minute
+          schedule allows 4 and an every-minute one allows none. Editing or pausing the job cancels a
+          run that is still waiting, and Run now ignores the delay.
         </p>
         <p class="man-aside">
           Six-field expressions are refused rather than rounded: the heartbeat runs once a minute, so
@@ -215,13 +223,13 @@ export default function Help(props: { config: Config | undefined }) {
         <h2 class="man-h">Limits</h2>
         <p>
           Up to {props.config?.max_per_tick ?? 40} jobs can fire in the same minute. Any beyond that
-          are not dropped silently — each one gets a run record saying it was skipped and why, so
-          stagger the schedules if you see it.
+          are not dropped silently — each one gets a run record saying it was skipped and why, up to
+          96 records a minute, so stagger the schedules if you see it.
         </p>
         <p>
-          Run history is kept for {props.config?.retention_days ?? 14} days and pruned hourly. The
-          overdue check does not depend on that history, so a job that fires less often than the
-          retention window still reports correctly.
+          Run history is kept for {props.config?.retention_days ?? 14} days and pruned hourly, except
+          that each job always keeps its last {props.config?.runs_kept_per_job ?? 20} runs, so a monthly
+          job still has a history. The overdue check does not depend on it.
         </p>
       </section>
 
@@ -231,7 +239,7 @@ export default function Help(props: { config: Config | undefined }) {
           <dt>One job is overdue, the rest are fine</dt>
           <dd>
             Open it. If there are no runs at all, check it is not paused and that its schedule really
-            matches when you think — the editor's preview lists the next five fire times.
+            matches when you think — the editor's preview lists the next five scheduled times, before any random delay.
           </dd>
           <dt>Everything is overdue</dt>
           <dd>

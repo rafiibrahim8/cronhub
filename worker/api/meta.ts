@@ -1,10 +1,11 @@
 import type { Config, CronPreview, TemplateCheck } from '../../shared/types'
 import { CronError, nextRuns, parseCron } from '../lib/cron'
+import { maxDelayFor } from '../lib/delay'
 import type { Env } from '../lib/env'
 import { badRequest, json } from '../lib/http'
 import { parseAllowlist } from '../lib/hosts'
 import { listSecretNames, missingRefs, refsInJob, SECRET_PREFIX } from '../lib/secrets'
-import { MAX_DISPATCHES, RUN_RETENTION_DAYS } from '../lib/tick'
+import { MAX_DISPATCHES, RUNS_KEPT_PER_JOB, RUN_RETENTION_DAYS } from '../lib/tick'
 import { MAX_TIMEOUT } from '../lib/validate'
 
 /** Names only; no route in this Worker returns a value. */
@@ -19,6 +20,7 @@ export function config(env: Env): Response {
     allowed_hosts: allowlist.state === 'restricted' ? allowlist.patterns : [],
     allowed_hosts_state: allowlist.state,
     retention_days: RUN_RETENTION_DAYS,
+    runs_kept_per_job: RUNS_KEPT_PER_JOB,
     max_per_tick: MAX_DISPATCHES,
     max_timeout_ms: MAX_TIMEOUT,
     secret_prefix: SECRET_PREFIX,
@@ -33,15 +35,25 @@ export async function preview(request: Request, env: Env): Promise<Response> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return badRequest('Expected an object.')
   const draft = raw as Record<string, unknown>
 
-  let cron: CronPreview = { valid: false, next: [] }
+  let cron: CronPreview
   if (typeof draft.cron === 'string' && draft.cron.trim() !== '') {
     try {
-      cron = { valid: true, next: nextRuns(parseCron(draft.cron), Date.now(), PREVIEW_COUNT) }
+      const spec = parseCron(draft.cron)
+      cron = {
+        valid: true,
+        next: nextRuns(spec, Date.now(), PREVIEW_COUNT),
+        max_delay_minutes: maxDelayFor(spec),
+      }
     } catch (cause) {
-      cron = { valid: false, message: cause instanceof CronError ? cause.message : String(cause), next: [] }
+      cron = {
+        valid: false,
+        message: cause instanceof CronError ? cause.message : String(cause),
+        next: [],
+        max_delay_minutes: 0,
+      }
     }
   } else {
-    cron = { valid: false, message: 'the schedule is empty', next: [] }
+    cron = { valid: false, message: 'the schedule is empty', next: [], max_delay_minutes: 0 }
   }
 
   const headers: Record<string, string> = {}

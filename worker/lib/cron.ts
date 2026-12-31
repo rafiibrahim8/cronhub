@@ -141,9 +141,59 @@ export function parseCron(expression: string): CronSpec {
   }
 }
 
-function dayMatches(spec: CronSpec, date: Date): boolean {
-  const domHit = spec.dom.has(date.getUTCDate())
-  const dowHit = spec.dow.has(date.getUTCDay())
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+/**
+ * Walks 2024 to 2052, since dates and weekdays pair up in a 28-year cycle (until
+ * 2100). Counted by hand: ten thousand `Date`s alone would overrun the 10ms of
+ * CPU the free plan allows.
+ */
+function runsOnConsecutiveDays(spec: CronSpec): boolean {
+  let previous = false
+  let dow = 1 // 1 January 2024 was a Monday.
+  for (let year = 2024; year <= 2052; year += 1) {
+    for (let month = 1; month <= 12; month += 1) {
+      const inMonth = spec.month.has(month)
+      const days = month === 2 && year % 4 === 0 ? 29 : MONTH_DAYS[month - 1]
+      for (let dom = 1; dom <= days; dom += 1) {
+        const hit = inMonth && dayHit(spec, dom, dow)
+        if (hit && previous) return true
+        previous = hit
+        dow = dow === 6 ? 0 : dow + 1
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * The closest two runs can be, in minutes, or `ceiling` if they are never
+ * closer than that. Read off the sets, not by walking fires, which could miss a
+ * gap that only occurs at some hour or day. The step is not the answer either:
+ * minute 56 of a seven-minute step is followed by 0, four minutes later.
+ * `ceiling` must be at most 60, since runs over an hour apart are not looked at.
+ */
+export function smallestGap(spec: CronSpec, ceiling: number): number {
+  const minutes = [...spec.minute].sort((a, b) => a - b)
+  let gap = ceiling
+  for (let i = 1; i < minutes.length; i += 1) gap = Math.min(gap, minutes[i] - minutes[i - 1])
+
+  // From the last minute of one hour to the first of the next.
+  const wrap = 60 - minutes[minutes.length - 1] + minutes[0]
+  if (wrap >= gap) return gap
+
+  for (let hour = 0; hour < 23; hour += 1) {
+    if (spec.hour.has(hour) && spec.hour.has(hour + 1)) return wrap
+  }
+  const overMidnight = spec.hour.has(23) && spec.hour.has(0)
+  return overMidnight && runsOnConsecutiveDays(spec) ? wrap : gap
+}
+
+const dayMatches = (spec: CronSpec, date: Date) => dayHit(spec, date.getUTCDate(), date.getUTCDay())
+
+function dayHit(spec: CronSpec, dom: number, dow: number): boolean {
+  const domHit = spec.dom.has(dom)
+  const dowHit = spec.dow.has(dow)
   if (spec.domRestricted && spec.dowRestricted) return domHit || dowHit
   if (spec.domRestricted) return domHit
   if (spec.dowRestricted) return dowHit
@@ -170,9 +220,8 @@ const MINUTE_MS = 60_000
 const HORIZON_MS = 9 * 366 * 24 * 60 * MINUTE_MS
 const MAX_STEPS = 20_000
 
-/** First fire strictly after `fromMs`; null if none inside the horizon. */
-export function nextAfter(spec: CronSpec, fromMs: number): number | null {
-  const limit = fromMs + HORIZON_MS
+/** First fire strictly after `fromMs`; null if none by `limit`, by default the horizon. */
+export function nextAfter(spec: CronSpec, fromMs: number, limit = fromMs + HORIZON_MS): number | null {
   // Next whole minute: a schedule never fires twice within one.
   const cursor = new Date(Math.floor(fromMs / MINUTE_MS) * MINUTE_MS + MINUTE_MS)
 

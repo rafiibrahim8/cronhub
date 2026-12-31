@@ -1,18 +1,20 @@
 import type { Job } from '../../shared/types'
-import { CronError, matches, parseCron } from './cron'
+import { CronError, parseCron } from './cron'
 import type { RunInput } from './db'
 import { MAX_RUNS_PER_TICK, listEnabledJobs, markFiredStatement, pruneRuns, runInsertStatements } from './db'
+import { firesAt } from './delay'
 import { dispatch } from './dispatch'
 import type { Env } from './env'
 
 /**
  * The free plan allows 50 subrequests per invocation and D1 calls draw on the
- * same budget. 40 keeps it inside even if every statement in a batch counts:
- * 1 read + 40 dispatches + 8 inserts + 1 prune.
+ * same budget: 1 read + 40 dispatches + 1 batch + 1 prune.
  */
 export const MAX_DISPATCHES = 40
 
 export const RUN_RETENTION_DAYS = 14
+/** Kept at any age, so sparse jobs have a history. As many as the dashboard lists per job. */
+export const RUNS_KEPT_PER_JOB = 20
 const DAY_MS = 24 * 60 * 60 * 1000
 
 
@@ -42,7 +44,7 @@ export async function tick(scheduledTime: number, env: Env): Promise<TickSummary
 
   for (const job of jobs) {
     try {
-      if (matches(parseCron(job.cron), at)) due.push(job)
+      if (firesAt(job, parseCron(job.cron), minute)) due.push(job)
     } catch (cause) {
       // Only a hand-edited row gets here. Logged, not thrown, so one bad
       // schedule cannot stop every other job.
@@ -98,7 +100,7 @@ export async function tick(scheduledTime: number, env: Env): Promise<TickSummary
   // Hourly, so 59 ticks in 60 do not pay the extra subrequest.
   let pruned = 0
   if (at.getUTCMinutes() === 0) {
-    pruned = await pruneRuns(env.DB, minute - RUN_RETENTION_DAYS * DAY_MS)
+    pruned = await pruneRuns(env.DB, minute - RUN_RETENTION_DAYS * DAY_MS, RUNS_KEPT_PER_JOB)
   }
 
   const failed = toWrite.filter((record) => !record.ok).length

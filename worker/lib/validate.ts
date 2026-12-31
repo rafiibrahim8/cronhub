@@ -1,6 +1,8 @@
 import type { HttpMethod, JobInput } from '../../shared/types'
-import { HTTP_METHODS } from '../../shared/types'
+import { HTTP_METHODS, MAX_DELAY_MINUTES } from '../../shared/types'
+import type { CronSpec } from './cron'
 import { CronError, parseCron } from './cron'
+import { maxDelayFor } from './delay'
 import type { Env } from './env'
 import { describeAllowlist, parseAllowlist, urlAllowed } from './hosts'
 import { interpolate, missingRefs, refsIn } from './secrets'
@@ -10,6 +12,9 @@ export type Validated = { ok: true; input: JobInput } | { ok: false; message: st
 const MAX_NAME = 100
 const MAX_NOTES = 500
 const MAX_BODY = 64 * 1024
+const MAX_URL = 4096
+const MAX_HEADERS = 50
+const MAX_HEADER_NAME = 200
 const MAX_HEADER_VALUE = 2048
 const MIN_TIMEOUT = 1_000
 export const MAX_TIMEOUT = 30_000
@@ -18,10 +23,10 @@ export const MAX_TIMEOUT = 30_000
 const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/
 
 /**
- * `Headers.set` throws on these, so nothing is smuggled either way — but a job
- * saved with one can only ever fail, once a minute, forever.
+ * Control characters, tab aside. `Headers.set` throws on some and servers refuse
+ * the rest, so a job saved with one can only ever fail, once a minute, forever.
  */
-const BAD_HEADER_VALUE = /[\r\n\u0000]/
+const BAD_HEADER_VALUE = /[\u0000-\u0008\u000a-\u001f\u007f]/
 
 /** The runtime owns these; letting one through misrepresents the request. */
 const RESERVED_HEADERS = new Set(['host', 'content-length', 'connection', 'transfer-encoding'])
@@ -52,33 +57,46 @@ export function validateJobInput(raw: unknown, env: Env): Validated {
   if (name.length > MAX_NAME) return { ok: false, message: `The name must be ${MAX_NAME} characters or fewer.` }
 
   const cron = typeof source.cron === 'string' ? source.cron.trim() : ''
+  let spec: CronSpec
   try {
-    parseCron(cron)
+    spec = parseCron(cron)
   } catch (cause) {
     if (cause instanceof CronError) return { ok: false, message: `Schedule: ${cause.message}.` }
     throw cause
   }
 
   const url = typeof source.url === 'string' ? source.url.trim() : ''
+  if (url.length > MAX_URL) return { ok: false, message: `The URL must be ${MAX_URL} characters or fewer.` }
   const urlProblem = checkUrl(url)
   if (urlProblem) return { ok: false, message: urlProblem }
 
-  const method = String(source.method ?? 'POST').toUpperCase() as HttpMethod
+  // Defaults are for absent fields only. In a patch, null must not reset one.
+  const rawMethod = source.method === undefined ? 'POST' : source.method
+  const method = (typeof rawMethod === 'string' ? rawMethod.toUpperCase() : '') as HttpMethod
   if (!HTTP_METHODS.includes(method)) {
     return { ok: false, message: `Method must be one of ${HTTP_METHODS.join(', ')}.` }
   }
 
   const headers: Record<string, string> = {}
   const rawHeaders = source.headers
-  if (rawHeaders !== undefined && rawHeaders !== null) {
-    if (typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) {
+  if (rawHeaders !== undefined) {
+    if (rawHeaders === null || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) {
       return { ok: false, message: 'Headers must be an object of name/value pairs.' }
+    }
+    if (Object.keys(rawHeaders).length > MAX_HEADERS) {
+      return { ok: false, message: `A job can have at most ${MAX_HEADERS} headers.` }
     }
     const seen = new Map<string, string>()
     for (const [headerName, headerValue] of Object.entries(rawHeaders as Record<string, unknown>)) {
       const trimmed = headerName.trim()
-      if (trimmed === '') continue
-      if (!HEADER_NAME.test(trimmed)) return { ok: false, message: `'${trimmed}' is not a valid header name.` }
+      if (trimmed === '') return { ok: false, message: 'Every header needs a name.' }
+      if (trimmed.length > MAX_HEADER_NAME) {
+        return { ok: false, message: `A header name must be ${MAX_HEADER_NAME} characters or fewer.` }
+      }
+      // `__proto__` is a legal token that a plain object silently swallows.
+      if (!HEADER_NAME.test(trimmed) || trimmed === '__proto__') {
+        return { ok: false, message: `'${trimmed}' is not a valid header name.` }
+      }
 
       const lower = trimmed.toLowerCase()
       if (RESERVED_HEADERS.has(lower)) {
@@ -100,25 +118,49 @@ export function validateJobInput(raw: unknown, env: Env): Validated {
         return { ok: false, message: `The ${trimmed} header value must be ${MAX_HEADER_VALUE} characters or fewer.` }
       }
       if (BAD_HEADER_VALUE.test(headerValue)) {
-        return { ok: false, message: `The ${trimmed} header value cannot contain line breaks or null bytes.` }
+        return { ok: false, message: `The ${trimmed} header value cannot contain line breaks or control characters.` }
       }
       headers[trimmed] = headerValue
     }
   }
 
+  // Wrong types are refused, not read as absent: a body sent as an object would
+  // otherwise save a job that quietly sends nothing.
   let body: string | null = null
-  if (typeof source.body === 'string' && source.body !== '') {
-    if (source.body.length > MAX_BODY) return { ok: false, message: 'The body must be 64 KB or smaller.' }
+  if (source.body !== undefined && source.body !== null && typeof source.body !== 'string') {
+    return { ok: false, message: 'The body must be text. Send JSON as a string.' }
+  }
+  if (source.body) {
+    if (new TextEncoder().encode(source.body).length > MAX_BODY) return { ok: false, message: 'The body must be 64 KB or smaller.' }
     body = source.body
   }
 
-  const timeout = Number(source.timeout_ms ?? 10_000)
-  if (!Number.isFinite(timeout) || timeout < MIN_TIMEOUT || timeout > MAX_TIMEOUT) {
-    return { ok: false, message: `The timeout must be between ${MIN_TIMEOUT} and ${MAX_TIMEOUT} ms.` }
+  const timeout = source.timeout_ms === undefined ? 10_000 : source.timeout_ms
+  if (typeof timeout !== 'number' || !Number.isInteger(timeout) || timeout < MIN_TIMEOUT || timeout > MAX_TIMEOUT) {
+    return { ok: false, message: `The timeout must be a whole number from ${MIN_TIMEOUT} to ${MAX_TIMEOUT} ms.` }
+  }
+
+  const maxDelay = source.max_delay_minutes === undefined ? 0 : source.max_delay_minutes
+  if (typeof maxDelay !== 'number' || !Number.isInteger(maxDelay) || maxDelay < 0 || maxDelay > MAX_DELAY_MINUTES) {
+    return { ok: false, message: `The random delay must be a whole number of minutes from 0 to ${MAX_DELAY_MINUTES}.` }
+  }
+  // Also what refuses a new schedule too tight for the delay already stored.
+  const allowedDelay = maxDelay === 0 ? 0 : maxDelayFor(spec)
+  if (maxDelay > allowedDelay) {
+    return {
+      ok: false,
+      message:
+        allowedDelay === 0
+          ? 'This schedule has runs 1 minute apart, which leaves no room for a random delay. Remove the delay, or leave at least 2 minutes between runs.'
+          : `This schedule has runs ${allowedDelay + 1} minutes apart, so the random delay can be at most ${allowedDelay}.`,
+    }
   }
 
   let notes: string | null = null
-  if (typeof source.notes === 'string' && source.notes.trim() !== '') {
+  if (source.notes !== undefined && source.notes !== null && typeof source.notes !== 'string') {
+    return { ok: false, message: 'Notes must be text.' }
+  }
+  if (source.notes && source.notes.trim() !== '') {
     if (source.notes.length > MAX_NOTES) return { ok: false, message: `Notes must be ${MAX_NOTES} characters or fewer.` }
     notes = source.notes.trim()
   }
@@ -140,6 +182,11 @@ export function validateJobInput(raw: unknown, env: Env): Validated {
     }
   }
 
+  // Half a surrogate pair cannot be stored as UTF-8 and would become `\ufffd`.
+  for (const [label, text] of [['name', name], ['notes', notes ?? ''], ...templates]) {
+    if (/\p{Surrogate}/u.test(text)) return { ok: false, message: `The ${label} contains a broken character.` }
+  }
+
   // `Boolean("false")` is true, which turned "pause this" into "resume this".
   if (source.enabled !== undefined && typeof source.enabled !== 'boolean') {
     return { ok: false, message: 'Enabled must be true or false.' }
@@ -152,7 +199,8 @@ export function validateJobInput(raw: unknown, env: Env): Validated {
     method,
     headers,
     body,
-    timeout_ms: Math.round(timeout),
+    timeout_ms: timeout,
+    max_delay_minutes: maxDelay,
     enabled: source.enabled === undefined ? true : source.enabled,
     notes,
   }

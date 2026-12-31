@@ -1,6 +1,6 @@
-import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
+import { For, Show, batch, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
 import type { CronPreview, HttpMethod, JobInput, JobWithHealth, TemplateCheck } from '../../shared/types'
-import { BODYLESS_METHODS, HTTP_METHODS } from '../../shared/types'
+import { BODYLESS_METHODS, HTTP_METHODS, MAX_DELAY_MINUTES } from '../../shared/types'
 import { ApiFailure, preview } from '../lib/api'
 import { local, localZone, utcClock, utcDay } from '../lib/format'
 import './jobeditor.css'
@@ -37,9 +37,14 @@ export default function JobEditor(props: {
   const [rows, setRows] = createSignal<HeaderRow[]>(toRows(job?.headers ?? {}))
   const [body, setBody] = createSignal(job?.body ?? '')
   const [timeout, setTimeout_] = createSignal(job?.timeout_ms ?? 10_000)
+  const [delayOn, setDelayOn] = createSignal((job?.max_delay_minutes ?? 0) > 0)
+  /** Text, so the box can be emptied while typing. */
+  const [maxDelay, setMaxDelay] = createSignal(job?.max_delay_minutes ? String(job.max_delay_minutes) : '')
   const [notes, setNotes] = createSignal(job?.notes ?? '')
 
   const [cronInfo, setCronInfo] = createSignal<CronPreview | null>(null)
+  /** The schedule `cronInfo` describes. */
+  const [previewed, setPreviewed] = createSignal<string | null>(null)
   const [template, setTemplate] = createSignal<TemplateCheck | null>(null)
   const [error, setError] = createSignal<string | null>(null)
   const [busy, setBusy] = createSignal(false)
@@ -49,6 +54,61 @@ export default function JobEditor(props: {
   let lastFocused: HTMLInputElement | HTMLTextAreaElement | null = null
   const remember = (event: FocusEvent) => {
     lastFocused = event.currentTarget as HTMLInputElement | HTMLTextAreaElement
+  }
+
+  /**
+   * What the schedule leaves room for, or null until the preview of exactly this
+   * schedule is in. Going by an older one saved jobs with their delay wiped.
+   */
+  const knownLimit = () => {
+    const info = cronInfo()
+    return info?.valid && previewed() === cron().trim() ? info.max_delay_minutes : null
+  }
+  /** While unknown, the server is left to decide. */
+  const allowedDelay = () => knownLimit() ?? MAX_DELAY_MINUTES
+
+  const delayPossible = () => knownLimit() !== 0
+  /** The tick is remembered while the schedule rules it out, in case that is passing. */
+  const delaying = () => delayOn() && delayPossible()
+  const delayFits = () => {
+    const minutes = Number(maxDelay())
+    return Number.isInteger(minutes) && minutes >= 1 && minutes <= allowedDelay()
+  }
+  /** Ticking the box suggests the limit, once it is known and unless one is typed. */
+  let suggestDelay = false
+  const fillSuggestion = () => {
+    const limit = knownLimit()
+    if (!suggestDelay || !delayOn() || !limit) return
+    suggestDelay = false
+    setMaxDelay(String(limit))
+  }
+  const toggleDelay = (on: boolean) => {
+    setDelayOn(on)
+    if (on && maxDelay() === '') suggestDelay = true
+    fillSuggestion()
+  }
+
+  /** `fromRows` builds an object, which would drop these rows without a word. */
+  const headerProblem = (): string | null => {
+    const seen = new Set<string>()
+    for (const row of rows()) {
+      const header = row.name.trim()
+      if (header === '') {
+        if (row.value.trim() !== '') return 'A header has a value but no name. Name it or remove it.'
+        continue
+      }
+      if (seen.has(header.toLowerCase())) return `The ${header} header is listed twice. Keep one.`
+      seen.add(header.toLowerCase())
+    }
+    return null
+  }
+
+  const [tip, setTip] = createSignal<'above' | 'below' | null>(null)
+  const openTip = (event: { currentTarget: HTMLElement }) => {
+    // The scrolling body clips it, so open towards whichever side has room.
+    const top = event.currentTarget.getBoundingClientRect().top
+    const edge = event.currentTarget.closest('.editor-body')?.getBoundingClientRect().top ?? 0
+    setTip(top - edge > 110 ? 'above' : 'below')
   }
 
   const bodyAllowed = () => !BODYLESS_METHODS.includes(method())
@@ -61,22 +121,34 @@ export default function JobEditor(props: {
     headers: fromRows(rows()),
     body: bodyAllowed() && body() !== '' ? body() : null,
     timeout_ms: Number(timeout()),
+    max_delay_minutes: delaying() ? Number(maxDelay()) : 0,
     enabled: job?.enabled ?? true,
     notes: notes().trim() === '' ? null : notes().trim(),
   })
 
   // One debounced round trip: does the schedule parse, and do its refs exist.
   let pending: ReturnType<typeof window.setTimeout> | undefined
+  let latest = 0
   const check = () => {
     window.clearTimeout(pending)
+    const asked = ++latest
     pending = window.setTimeout(() => {
       const current = draft()
       void preview({ cron: current.cron, url: current.url, headers: current.headers, body: current.body })
         .then((result) => {
-          setCronInfo(result.cron)
-          setTemplate(result.template)
+          // Answers can arrive out of order; only the newest question counts.
+          if (asked !== latest) return
+          batch(() => {
+            setCronInfo(result.cron)
+            setPreviewed(current.cron)
+            setTemplate(result.template)
+          })
+          fillSuggestion()
         })
-        .catch(() => undefined)
+        .catch(() => {
+          // Nothing on screen may describe a schedule other than the typed one.
+          if (asked === latest) setCronInfo(null)
+        })
     }, 250)
   }
   onMount(check)
@@ -111,6 +183,11 @@ export default function JobEditor(props: {
   const save = async (event: SubmitEvent) => {
     event.preventDefault()
     if (busy()) return
+    const problem = headerProblem()
+    if (problem) {
+      setError(problem)
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -133,7 +210,10 @@ export default function JobEditor(props: {
   }
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') props.onClose()
+    if (event.key !== 'Escape') return
+    // Escape dismisses the innermost thing, not the unsaved edits behind it.
+    if (tip() !== null && !delayPossible()) setTip(null)
+    else props.onClose()
   }
   onMount(() => document.addEventListener('keydown', onKeyDown))
   onCleanup(() => document.removeEventListener('keydown', onKeyDown))
@@ -206,13 +286,81 @@ export default function JobEditor(props: {
               </Show>
             </label>
 
+            <div class="field">
+              <span
+                class="delay-toggle"
+                onPointerEnter={openTip}
+                onPointerLeave={() => setTip(null)}
+                onFocusIn={openTip}
+                onFocusOut={() => setTip(null)}
+              >
+                <label class="check" data-off={!delayPossible()}>
+                  <input
+                    type="checkbox"
+                    checked={delaying()}
+                    disabled={!delayPossible()}
+                    aria-describedby={delayPossible() ? undefined : 'delay-why'}
+                    onChange={(event) => toggleDelay(event.currentTarget.checked)}
+                  />
+                  <span>Delay each run by a random amount</span>
+                </label>
+                <Show when={!delayPossible()}>
+                  {/* A disabled checkbox takes no focus, so this carries the reason. */}
+                  <button type="button" class="why" aria-describedby="delay-why" aria-label="Why is this off?">
+                    ?
+                  </button>
+                  <span class="tip" id="delay-why" role="tooltip" data-side={tip() ?? 'closed'}>
+                    Runs on this schedule are 1 minute apart, which leaves no room for a delay. It needs at
+                    least 2 minutes between runs.
+                  </span>
+                </Show>
+              </span>
+              <Show when={delaying()}>
+                <label class="delay-amount">
+                  <span>Up to</span>
+                  <input
+                    class="input mono input-delay"
+                    type="number"
+                    min="1"
+                    step="1"
+                    required
+                    value={maxDelay()}
+                    onInput={(event) => {
+                      suggestDelay = false
+                      setMaxDelay(event.currentTarget.value)
+                    }}
+                  />
+                  <span>minutes after the scheduled time</span>
+                </label>
+                <Show
+                  when={delayFits() || (maxDelay() === '' && knownLimit() === null)}
+                  fallback={
+                    <p class="field-error">
+                      Enter a whole number from 1 to {allowedDelay()}. A delay must be shorter than the time
+                      between runs, and never over {MAX_DELAY_MINUTES}.
+                    </p>
+                  }
+                >
+                  <span class="field-hint">
+                    <Show when={maxDelay() !== ''}>
+                      <span>Each run waits 0–{Number(maxDelay())} min, picked at random.</span>
+                    </Show>
+                    <Show when={knownLimit()}>{(limit) => <span>At most {limit()} for this schedule.</span>}</Show>
+                  </span>
+                </Show>
+              </Show>
+            </div>
+
             <div class="field field-request">
               <span class="field-label">Request</span>
               <div class="request-line">
                 <select
                   class="input select mono"
                   value={method()}
-                  onChange={(event) => setMethod(event.currentTarget.value as HttpMethod)}
+                  onChange={(event) => {
+                    setMethod(event.currentTarget.value as HttpMethod)
+                    check()
+                  }}
                 >
                   <For each={HTTP_METHODS}>{(option) => <option value={option}>{option}</option>}</For>
                 </select>
@@ -268,7 +416,10 @@ export default function JobEditor(props: {
                       <button
                         type="button"
                         class="button button-quiet"
-                        onClick={() => setRows(rows().filter((_, i) => i !== index()))}
+                        onClick={() => {
+                          setRows(rows().filter((_, i) => i !== index()))
+                          check()
+                        }}
                         aria-label={`Remove the ${row.name || 'empty'} header`}
                       >
                         ✕

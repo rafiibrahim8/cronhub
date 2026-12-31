@@ -11,6 +11,7 @@ type JobRow = {
   headers: string
   body: string | null
   timeout_ms: number
+  max_delay_minutes: number
   enabled: number
   notes: string | null
   last_fired_at: number | null
@@ -54,6 +55,7 @@ function toJob(row: JobRow): Job {
     headers: parseHeaders(row.headers),
     body: row.body,
     timeout_ms: row.timeout_ms,
+    max_delay_minutes: row.max_delay_minutes,
     enabled: row.enabled === 1,
     notes: row.notes,
     last_fired_at: row.last_fired_at,
@@ -87,7 +89,7 @@ function toRun(row: {
 }
 
 const JOB_COLUMNS =
-  'id, name, cron, url, method, headers, body, timeout_ms, enabled, notes, last_fired_at, created_at, updated_at'
+  'id, name, cron, url, method, headers, body, timeout_ms, max_delay_minutes, enabled, notes, last_fired_at, created_at, updated_at'
 
 /** One query. The latest run comes from a subquery, so no column can drift. */
 export async function listJobsWithLastRun(db: D1Database): Promise<Array<{ job: Job; last_run: Run | null }>> {
@@ -141,8 +143,8 @@ export async function createJob(db: D1Database, input: JobInput): Promise<Job> {
   const id = crypto.randomUUID()
   const row = await db
     .prepare(
-      `INSERT INTO jobs (id, name, cron, url, method, headers, body, timeout_ms, enabled, notes, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO jobs (id, name, cron, url, method, headers, body, timeout_ms, max_delay_minutes, enabled, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        RETURNING ${JOB_COLUMNS}`,
     )
     .bind(
@@ -154,6 +156,7 @@ export async function createJob(db: D1Database, input: JobInput): Promise<Job> {
       JSON.stringify(input.headers),
       input.body,
       input.timeout_ms,
+      input.max_delay_minutes,
       input.enabled ? 1 : 0,
       input.notes,
       now,
@@ -164,12 +167,25 @@ export async function createJob(db: D1Database, input: JobInput): Promise<Job> {
   return toJob(row)
 }
 
-export async function updateJob(db: D1Database, id: string, input: JobInput): Promise<Job | null> {
+/**
+ * Pause or resume, writing nothing else: rewriting the whole row from an earlier
+ * read would undo an edit saved in between.
+ */
+export async function setJobEnabled(db: D1Database, id: string, enabled: boolean): Promise<Job | null> {
+  const row = await db
+    .prepare(`UPDATE jobs SET enabled = ?, updated_at = ? WHERE id = ? RETURNING ${JOB_COLUMNS}`)
+    .bind(enabled ? 1 : 0, Date.now(), id)
+    .first<JobRow>()
+  return row ? toJob(row) : null
+}
+
+/** `keepEnabled` leaves a pause made since the job was read as it is. */
+export async function updateJob(db: D1Database, id: string, input: JobInput, keepEnabled: boolean): Promise<Job | null> {
   const row = await db
     .prepare(
       `UPDATE jobs
           SET name = ?, cron = ?, url = ?, method = ?, headers = ?, body = ?,
-              timeout_ms = ?, enabled = ?, notes = ?, updated_at = ?
+              timeout_ms = ?, max_delay_minutes = ?, enabled = COALESCE(?, enabled), notes = ?, updated_at = ?
         WHERE id = ?
        RETURNING ${JOB_COLUMNS}`,
     )
@@ -181,7 +197,8 @@ export async function updateJob(db: D1Database, id: string, input: JobInput): Pr
       JSON.stringify(input.headers),
       input.body,
       input.timeout_ms,
-      input.enabled ? 1 : 0,
+      input.max_delay_minutes,
+      keepEnabled ? null : input.enabled ? 1 : 0,
       input.notes,
       Date.now(),
       id,
@@ -202,6 +219,9 @@ const RUNS_PER_STATEMENT = 12
  * Chunked because D1 refuses more than 100 bound parameters per statement: a
  * single multi-VALUES insert works to the twelfth row, then fails the whole
  * tick with `too many SQL variables`.
+ *
+ * Skips jobs deleted while their request was out. Their rows would break the
+ * foreign key, and the batch is atomic, so every other job's record would go too.
  */
 export function runInsertStatements(db: D1Database, runs: RunInput[]): D1PreparedStatement[] {
   const statements: D1PreparedStatement[] = []
@@ -224,7 +244,8 @@ export function runInsertStatements(db: D1Database, runs: RunInput[]): D1Prepare
       db
         .prepare(
           `INSERT INTO runs (job_id, started_at, duration_ms, status, ok, trigger, error, response_snip)
-           VALUES ${chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`,
+           SELECT * FROM (VALUES ${chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ')})
+            WHERE column1 IN (SELECT id FROM jobs)`,
         )
         .bind(...bindings),
     )
@@ -251,11 +272,12 @@ export function markFiredStatement(db: D1Database, jobIds: string[], at: number)
     .bind(at, ...jobIds)
 }
 
-export async function insertRun(db: D1Database, run: RunInput): Promise<Run> {
+/** Null when the job was deleted while it ran. */
+export async function insertRun(db: D1Database, run: RunInput): Promise<Run | null> {
   const row = await db
     .prepare(
       `INSERT INTO runs (job_id, started_at, duration_ms, status, ok, trigger, error, response_snip)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE EXISTS (SELECT 1 FROM jobs WHERE id = ?1)
        RETURNING id, job_id, started_at, duration_ms, status, ok, trigger, error, response_snip`,
     )
     .bind(
@@ -269,8 +291,7 @@ export async function insertRun(db: D1Database, run: RunInput): Promise<Run> {
       run.response_snip,
     )
     .first<Parameters<typeof toRun>[0]>()
-  if (!row) throw new Error('insert returned no row')
-  return toRun(row)
+  return row ? toRun(row) : null
 }
 
 /** The most recent run for one job. */
@@ -311,7 +332,23 @@ export async function listRuns(
   return (results ?? []).map(toRun)
 }
 
-export async function pruneRuns(db: D1Database, olderThanMs: number): Promise<number> {
-  const result = await db.prepare('DELETE FROM runs WHERE started_at < ?').bind(olderThanMs).run()
+/**
+ * Age alone is not enough: a monthly job's only record would be gone for half of
+ * every month and the job would read as never run. So a run must also be older
+ * than its job's `keepPerJob` newest. With fewer than that the subquery is NULL,
+ * the comparison is not true, and the row stays.
+ */
+export async function pruneRuns(db: D1Database, olderThanMs: number, keepPerJob: number): Promise<number> {
+  const result = await db
+    .prepare(
+      `DELETE FROM runs
+        WHERE started_at < ?
+          AND started_at < (SELECT kept.started_at FROM runs AS kept
+                             WHERE kept.job_id = runs.job_id
+                             ORDER BY kept.started_at DESC
+                             LIMIT 1 OFFSET ?)`,
+    )
+    .bind(olderThanMs, keepPerJob - 1)
+    .run()
   return result.meta.changes ?? 0
 }
